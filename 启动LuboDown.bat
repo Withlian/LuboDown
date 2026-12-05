@@ -9,9 +9,9 @@ if errorlevel 1 (
   exit /b 1
 )
 
-python -c "import webview, pystray, PIL" >nul 2>nul
+python -c "import webview, pystray, PIL, qrcode" >nul 2>nul
 if errorlevel 1 (
-  echo [LuboDown] First run: installing dependencies ^(pywebview / pystray / pillow^)...
+  echo [LuboDown] Installing dependencies ^(pywebview / pystray / pillow / qrcode^)...
   python -m pip install -r requirements.txt
   if errorlevel 1 (
     echo [LuboDown] Dependency install failed. Check your network and retry.

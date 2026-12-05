@@ -76,8 +76,8 @@ def _get(url: str, cookie: str = "", timeout: int = 15) -> tuple[int, dict, byte
         return e.code, e.headers, e.read()
 
 
-def _get_json(url: str, timeout: int = 15) -> dict:
-    status, _, body = _get(url, timeout=timeout)
+def _get_json_with_headers(url: str, timeout: int = 15) -> tuple[dict, object]:
+    status, headers, body = _get(url, timeout=timeout)
     if status != 200:
         raise ApiError(status, f"HTTP {status}")
     try:
@@ -86,7 +86,11 @@ def _get_json(url: str, timeout: int = 15) -> dict:
         raise ApiError(-1, "接口返回非 JSON") from e
     if not isinstance(obj, dict):
         raise ApiError(-1, "接口返回格式异常")
-    return obj
+    return obj, headers
+
+
+def _get_json(url: str, timeout: int = 15) -> dict:
+    return _get_json_with_headers(url, timeout=timeout)[0]
 
 
 def _cookies_from_query(url: str) -> dict[str, str]:
@@ -111,17 +115,22 @@ def _cookies_from_headers(headers) -> dict[str, str]:
     return out
 
 
-def resolve_cookies(login_url: str) -> dict[str, str]:
+def resolve_cookies(login_url: str, seed_headers=None) -> dict[str, str]:
     """把扫码成功返回的跳转地址换成登录 Cookie。
 
-    凭证一般已在查询串里；取不全时逐跳跟随 302 收集 Set-Cookie。
+    优先合并 poll 响应头里的 Set-Cookie 与跳转地址查询串里的凭证；
+    取不全时逐跳跟随 302 收集 Set-Cookie。
     SESSDATA 与 bili_jct 是必备项，DedeUserID 缺失仍可正常调用回放接口。
     """
-    cookies = _cookies_from_query(login_url)
+    cookies = _cookies_from_headers(seed_headers)
+    if login_url:
+        cookies.update(_cookies_from_query(login_url))
     url = login_url
     for _ in range(MAX_REDIRECTS + 1):
         if cookies.get("SESSDATA") and cookies.get("bili_jct"):
             return cookies
+        if not url:
+            break
         cookie = "; ".join(f"{k}={v}" for k, v in cookies.items())
         status, headers, _ = _get(url, cookie=cookie)
         cookies.update(_cookies_from_headers(headers))
@@ -136,7 +145,12 @@ def resolve_cookies(login_url: str) -> dict[str, str]:
 
 def qr_png_data_url(text: str, box: int = 8) -> str:
     """把二维码文本渲染成 data URL，前端直接塞给 <img src>。"""
-    import qrcode   # 延迟导入：缺依赖时只影响扫码入口，不影响其余功能启动
+    try:
+        import qrcode   # 延迟导入：缺依赖时只影响扫码入口，不影响其余功能启动
+    except ModuleNotFoundError as e:
+        raise RuntimeError(
+            "缺少依赖 qrcode，请运行 pip install -r requirements.txt 或重新双击 启动LuboDown.bat"
+        ) from e
 
     qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M,
                        box_size=box, border=2)
@@ -235,7 +249,9 @@ class QrLoginManager:
                 if gen != self._gen:
                     return   # 已刷新或已取消
             try:
-                data = _get_json(f"{PASSPORT}/poll?qrcode_key={urllib.parse.quote(key)}")
+                data, poll_headers = _get_json_with_headers(
+                    f"{PASSPORT}/poll?qrcode_key={urllib.parse.quote(key)}"
+                )
                 fails = 0
             except Exception as e:
                 fails += 1
@@ -255,7 +271,7 @@ class QrLoginManager:
             inner = data.get("data") or {}
             code = inner.get("code")
             if code == 0:
-                self._finish(gen, inner.get("url") or "")
+                self._finish(gen, inner.get("url") or "", poll_headers)
                 return
             if code == 86090:
                 self._set(gen, "scanned", "已扫码，请在手机上确认登录")
@@ -265,9 +281,9 @@ class QrLoginManager:
             # 86101 未扫码：继续等待
         self._expire(gen, "二维码已过期，请点击刷新")
 
-    def _finish(self, gen: int, login_url: str) -> None:
+    def _finish(self, gen: int, login_url: str, poll_headers=None) -> None:
         try:
-            cookies = resolve_cookies(login_url) if login_url else {}
+            cookies = resolve_cookies(login_url, seed_headers=poll_headers)
         except Exception as e:
             cookies = {}
             self._store.log(f"换取登录凭证失败：{e}", "error")

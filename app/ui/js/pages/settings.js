@@ -23,6 +23,7 @@
       this.loggedIn = false;
       this.qrState = "idle";
       this.qrTimer = 0;
+      this._qrReq = 0;
       const save = (patch, msg) => this.store.save(patch).then((r) => r && r.ok && msg && this.toast(msg, "ok"));
       this.bind({
         "#btn-save-cred": ["click", (e) => this.saveCredentials(e.currentTarget)],
@@ -70,7 +71,7 @@
     async onShow() {
       if (this.loggedIn) return;
       const s = await this.api.call("qr_status");
-      if (!s) return;
+      if (!s || s.logged_in || this.loggedIn) return;
       if (s.state === "waiting" || s.state === "scanned") {
         this.applyQr(s);
         this.pollQr();
@@ -133,9 +134,11 @@
     // ---------- 扫码登录 ----------
     async startQr() {
       if (this.loggedIn) return;
+      const req = ++this._qrReq;
       this.stopPolling();
       this.applyQr({ state: "loading", message: QR_TEXT.loading });
       const s = await this.api.call("qr_start");
+      if (req !== this._qrReq || this.loggedIn) return;
       if (!s) {
         this.applyQr({ state: "error", message: "无法连接后端，请重启程序" });
         return;
@@ -152,7 +155,10 @@
         if (img.getAttribute("src") !== s.image) img.src = s.image;
         img.hidden = false;
         ph.hidden = true;
-      } else if (s.state === "loading") {
+      } else if (dead) {
+        img.hidden = true;
+        ph.hidden = true;
+      } else {
         img.hidden = true;
         ph.hidden = false;
         ph.textContent = "正在生成…";
